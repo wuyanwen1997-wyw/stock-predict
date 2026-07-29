@@ -177,7 +177,7 @@ pub fn fuse(raw: Vec<(f64, SignalContribution)>) -> EnsembleSignal {
 pub fn probs_from_score(score: f64) -> (f64, f64, f64) {
     let strength = score.abs().clamp(0.0, 2.5) / 2.5;
     let confidence = (45.0 + strength * 40.0).clamp(40.0, 92.0);
-    let up_share = (0.5 + (score / 2.5).clamp(-0.45, 0.45)).clamp(0.08, 0.92);
+    let up_share = (0.5 + (score / 2.5).clamp(-0.50, 0.50)).clamp(0.08, 0.92);
     let up = up_share * 100.0;
     (up, 100.0 - up, confidence)
 }

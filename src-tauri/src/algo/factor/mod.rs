@@ -1,5 +1,7 @@
+use crate::algo::alpha;
 use crate::algo::stats::calc_volatility;
 use crate::models::{DailyBar, Stock};
+use std::cell::Cell;
 
 /// 技术指标快照
 #[derive(Debug, Clone)]
@@ -22,6 +24,36 @@ pub enum FactorStyle {
     Default,
     /// 宽基 A 股 ETF：MA20 趋势过滤 + 隔日反向 + 均线排列（510980 OOS≈60%）
     IndexEtf,
+}
+
+/// 评分模式：`Legacy` 冻结旧启发式供 A/B；`Enhanced` 并入 Alpha158（生产默认）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScoreMode {
+    Legacy,
+    #[default]
+    Enhanced,
+}
+
+thread_local! {
+    static SCORE_MODE: Cell<ScoreMode> = const { Cell::new(ScoreMode::Enhanced) };
+}
+
+pub fn score_mode() -> ScoreMode {
+    SCORE_MODE.with(|c| c.get())
+}
+
+pub fn set_score_mode(mode: ScoreMode) {
+    SCORE_MODE.with(|c| c.set(mode));
+}
+
+/// 在指定评分模式下执行闭包，结束后恢复原模式。
+pub fn with_score_mode<R>(mode: ScoreMode, f: impl FnOnce() -> R) -> R {
+    SCORE_MODE.with(|c| {
+        let prev = c.replace(mode);
+        let out = f();
+        c.set(prev);
+        out
+    })
 }
 
 pub const MIN_BARS: usize = 25;
@@ -55,7 +87,7 @@ pub fn style_for_stock(stock: &Stock) -> FactorStyle {
         return FactorStyle::Default;
     }
 
-    // 海外 / 黄金走默认或另套逻辑，宽基走 IndexEtf
+    // 海外 / 黄金 / 跨境主题：走默认
     if name.contains("纳指")
         || name.contains("标普")
         || name.contains("道指")
@@ -67,13 +99,16 @@ pub fn style_for_stock(stock: &Stock) -> FactorStyle {
         return FactorStyle::Default;
     }
 
+    // 仅宽基白名单 → IndexEtf；主题/行业 ETF → Default
     if name.contains("沪深300")
         || name.contains("中证500")
         || name.contains("中证1000")
         || name.contains("上证50")
         || name.contains("上证指数")
         || name.contains("上证综指")
-        || name.contains("创业板")
+        || name.contains("创业板指")
+        || name.contains("创业板ETF")
+        || (name.contains("创业板") && name.contains("ETF"))
         || name.contains("科创50")
         || name.contains("红利")
         || code == "510980"
@@ -86,8 +121,7 @@ pub fn style_for_stock(stock: &Stock) -> FactorStyle {
         return FactorStyle::IndexEtf;
     }
 
-    // 其它 A 股 ETF 也按宽基风格（主题股性更强时仍优于纯追涨）
-    FactorStyle::IndexEtf
+    FactorStyle::Default
 }
 
 pub fn compute(bars: &[DailyBar]) -> Option<FactorSnapshot> {
@@ -126,7 +160,7 @@ pub fn compute_styled_for_horizon(
     let volume_ratio = volume_ratio(bars, vol_period)?;
     let volatility = calc_volatility(bars);
 
-    let (score, hints) = if h <= 1 {
+    let (legacy_score, mut hints) = if h <= 1 {
         match style {
             FactorStyle::IndexEtf => score_factors_index(
                 price,
@@ -179,6 +213,24 @@ pub fn compute_styled_for_horizon(
         }
     };
 
+    let score = match score_mode() {
+        ScoreMode::Legacy => legacy_score,
+        ScoreMode::Enhanced => {
+            let alpha_w = match style {
+                FactorStyle::IndexEtf => 0.28,
+                FactorStyle::Default => 0.55,
+            };
+            let legacy_w = 1.0 - alpha_w;
+            if let Some(av) = alpha::compute(bars) {
+                let a = av.to_score();
+                hints.push(format!("Alpha158 {:+.2}", a));
+                (legacy_score * legacy_w + a * alpha_w).clamp(-2.5, 2.5)
+            } else {
+                legacy_score
+            }
+        }
+    };
+
     Some(FactorSnapshot {
         ma5,
         ma10,
@@ -210,7 +262,7 @@ pub fn to_signal(factors: &FactorSnapshot) -> FactorSignal {
     let confidence =
         (45.0 + strength * 40.0 + (1.0 - vol / 0.05).clamp(0.0, 1.0) * 10.0).clamp(40.0, 92.0);
 
-    let up_share = (0.5 + (score / 2.5).clamp(-0.45, 0.45)).clamp(0.08, 0.92);
+    let up_share = (0.5 + (score / 2.5).clamp(-0.50, 0.50)).clamp(0.08, 0.92);
     let up = up_share * 100.0;
     let down = 100.0 - up;
 
@@ -250,13 +302,24 @@ fn score_factors_index(
         hints.push("跌破MA20".into());
     }
 
-    // 隔日反向（权重 1.0，宽基最稳贡献）
+    // 隔日反向（权重 1.0）；强趋势排列时降权，避免追涨杀跌误伤
     let fade = if momentum1 > 0.0 { -1.0 } else { 1.0 };
-    score += fade;
+    let strong_bull = price > ma5 && ma5 > ma10 && ma10 > ma20 && price > ma20;
+    let strong_bear = price < ma5 && ma5 < ma10 && ma10 < ma20 && price < ma20;
+    let fade_scale = if strong_bull || strong_bear { 0.35 } else { 1.0 };
+    score += fade * fade_scale;
     if momentum1 > 0.0 {
-        hints.push(format!("隔日反向·昨涨{:+.1}%", momentum1 * 100.0));
+        hints.push(format!(
+            "隔日反向·昨涨{:+.1}%{}",
+            momentum1 * 100.0,
+            if fade_scale < 1.0 { "·趋势降权" } else { "" }
+        ));
     } else {
-        hints.push(format!("隔日反向·昨跌{:+.1}%", momentum1 * 100.0));
+        hints.push(format!(
+            "隔日反向·昨跌{:+.1}%{}",
+            momentum1 * 100.0,
+            if fade_scale < 1.0 { "·趋势降权" } else { "" }
+        ));
     }
 
     // 均线排列（权重 0.6）
@@ -279,9 +342,9 @@ fn score_factors_index(
         hints.push(format!("偏离MA20 {:+.1}%", ma_dev * 100.0));
     }
 
-    // 高波动日：隔日反向更可信（OOS +0.8pp）
+    // 高波动日：隔日反向更可信（与 fade_scale 同步）
     if atr_pct > 0.015 {
-        score += 0.5 * fade;
+        score += 0.5 * fade * fade_scale;
         hints.push(format!("高波动ATR{:.1}%", atr_pct * 100.0));
     }
 
@@ -558,10 +621,10 @@ mod tests {
     }
 
     #[test]
-    fn sse_etf_uses_index_style() {
+    fn theme_etf_uses_default_style() {
         assert_eq!(
-            style_for_stock(&stock("510980", "上证指数ETF汇添富", "ETF")),
-            FactorStyle::IndexEtf
+            style_for_stock(&stock("512760", "芯片ETF", "ETF")),
+            FactorStyle::Default
         );
     }
 

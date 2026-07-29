@@ -336,6 +336,9 @@ pub struct ScreenFilters {
     pub max_change_pct: Option<f64>,
     #[serde(default)]
     pub main_board_only: bool,
+    /// 排除接近涨停（主板 ≥9.5% / 创业科创 ≥19.5%）
+    #[serde(default = "default_true")]
+    pub exclude_near_limit_up: bool,
 }
 
 fn default_true() -> bool {
@@ -362,6 +365,7 @@ impl Default for ScreenFilters {
             min_change_pct: default_min_change(),
             max_change_pct: default_max_change(),
             main_board_only: false,
+            exclude_near_limit_up: true,
         }
     }
 }
@@ -374,6 +378,12 @@ pub struct ScreenHit {
     pub confidence: f64,
     pub direction: String,
     pub factor_score: f64,
+    /// Alpha158 综合分（截面排序用；缺省 0）
+    #[serde(default)]
+    pub alpha_score: f64,
+    /// 截面标准化排序分（成功打分后写入；失败票为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_score: Option<f64>,
     pub hints: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

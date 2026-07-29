@@ -62,6 +62,7 @@ const DEFAULT_SCREEN_FILTERS: ScreenFilters = {
   min_change_pct: -5,
   max_change_pct: 7,
   main_board_only: false,
+  exclude_near_limit_up: true,
 };
 
 const TREND_HORIZONS = [2, 3, 4, 5] as const;

@@ -26,37 +26,50 @@
 | 符号 | 说明 |
 |------|------|
 | `FactorStyle::Default` | 个股：趋势 + 超买超卖 |
-| `FactorStyle::IndexEtf` | 宽基 A 股 ETF：MA20 过滤 + 隔日反向等（如 510980 一类） |
+| `FactorStyle::IndexEtf` | 宽基 A 股 ETF：MA20 过滤 + 隔日反向等 |
+| `ScoreMode::Legacy` | 冻结旧启发式，供 A/B 对照 |
+| `ScoreMode::Enhanced` | 生产默认：启发式 + Alpha158（个股 Alpha≈0.55，宽基≈0.28；强趋势隔日反向 ×0.35） |
+| `with_score_mode` / `score_mode` / `set_score_mode` | 线程局部切换评分模式 |
 | `MIN_BARS` | 最少 K 线根数（25） |
-| `style_for_stock(stock)` | 按名称/代码/板块推断用哪套风格 |
+| `style_for_stock(stock)` | 宽基白名单 → IndexEtf；主题/行业 ETF → Default |
 | `clamp_lookback(days)` | 把回看天数规范到允许档位（约 25–120） |
 | `take_lookback(bars, n)` | 截取末尾窗口 |
 | `compute(bars)` | 默认风格打分 |
 | `compute_styled(bars, style)` | 指定风格，默认 horizon=1（次日） |
-| `compute_styled_for_horizon(bars, style, horizon_days)` | `horizon_days` 1=次日；2–5=多日累计，会弱化隔日反向等短线项 |
+| `compute_styled_for_horizon(bars, style, horizon_days)` | `horizon_days` 1=次日；2–5=多日累计 |
 
 返回 `Option<FactorSnapshot>`：K 线不足或价格异常时为 `None`。
 
-```rust
-use crate::algo::factor::{compute_styled_for_horizon, style_for_stock, take_lookback};
+---
 
-let window = take_lookback(bars, 50);
-let snap = compute_styled_for_horizon(window, style_for_stock(stock), 1);
-```
+## 2.1 `alpha` — Qlib Alpha158 精选子集
+
+仅依赖 OHLCV；无 VWAP 时用典型价 `(H+L+C)/3`（`TP_PROXY`）。
+
+| 符号 | 说明 |
+|------|------|
+| `compute(bars) -> Option<AlphaVector>` | 不足约 30 根返回 `None` |
+| `AlphaVector::to_score()` | 方向一致化加权 → `[-2.5, 2.5]`；权重冻结自 fixtures Spearman \|IC\| |
+| `expected_ic_sign(name)` | 冻结 IC 符号期望（回归用） |
+
+首批：`KMID/KLEN/KUP/KLOW/KSFT`，`ROC_*`，`MA_CLOSE_*`，`STD_*`，`RSV_*`，`CORR_CV_10`，`VMA_5_RATIO`，`CNTD_20`，`TP_PROXY`。
 
 ---
 
 ## 3. `tech` — 单源技术信号
 
-在 `factor` 之上，把 K 线直接变成可融合的 `SignalContribution`（含 id/名称/涨跌概率草稿/note/status）。  
-由 `strategy::evaluate_*` 收集多源后再交给 `fuse`。
+在 `factor` 之上，把 K 线直接变成可融合的 `SignalContribution`。由 `strategy::evaluate_*` 收集多源后再交给 `fuse`。
 
 | 函数 | 在算什么 |
 |------|----------|
-| `eval_factor(stock, bars, horizon)` | 调用多因子 → 一条「技术多因子」贡献 |
-| `eval_momentum(…)` | 短中期动量；宽基单日用 3 日动量互补（避免与多因子重复隔日反向） |
-| `eval_mean_reversion(bars, horizon)` | 相对 MA20 / RSI 极端的回归倾向；多日 horizon 会降权 |
-| `eval_volume(…)` | 量比 × 涨跌：个股偏趋势确认，宽基单日偏「放量谨慎」 |
+| `eval_factor(stock, bars, horizon)` | 调用多因子 → 「技术多因子」贡献 |
+| `eval_momentum(…)` | 短中期动量；宽基单日用 3 日动量互补 |
+| `eval_mean_reversion(bars, horizon)` | 相对 MA20 / RSI 极端的回归倾向 |
+| `eval_volume(…)` | 量比 × 涨跌：个股偏确认，宽基单日偏谨慎 |
+| `eval_pattern(bars, horizon)` | Sequoia 风格：MA 金叉/死叉、MACD 当日交叉、放量突破 |
+| `eval_structure(bars, horizon)` | 股是股非灵感（OHLCV 近似）：三度厚度/力度/速度、A/B/C 区、左侧量能释放、好位置、量价二次确认；C 区弱否决（×0.5 并封顶） |
+
+默认技术源权重（`default_tech_source_specs`，选股/诊股/Enhanced bench 对齐）：`factor` 33 / `momentum` 22 / `volume` 12 / `pattern` 12 / `structure` 12（`mean_reversion` 默认关）。宽基 IndexEtf 推荐组合中 **structure 关闭**。
 
 K 线不足时返回 `status: skip` 的中性贡献（经 `neutral`）。
 
@@ -131,16 +144,38 @@ K 线不足时返回 `status: skip` 的中性贡献（经 `neutral`）。
 
 ## 8. `bs_markers` — K 线主图 B/S（MACD）
 
-供预测页日 K **叠加标注**，与融合预测 / 回测方向**无关**，不进入 `fuse` 权重。产品口径与选型见 [K线买卖点设计说明](../K线买卖点设计说明.md)。
+供预测页日 K **叠加标注**；MACD 交叉定义与 `tech::eval_pattern` 共用 `macd_cross_on_last`。产品口径见 [K线买卖点设计说明](../K线买卖点设计说明.md)。
 
 | 符号 | 说明 |
 |------|------|
-| `MACD_FAST` / `MACD_SLOW` / `MACD_SIGNAL` | `12` / `26` / `9`（通达信/同花顺默认） |
+| `MACD_FAST` / `MACD_SLOW` / `MACD_SIGNAL` | `12` / `26` / `9` |
 | `MIN_BARS` | `35`：不足则返回空列表 |
-| `compute_macd_bs(bars)` | 收盘价 EMA → DIF/DEA；DIF 上穿 DEA → `Buy`(B)，下穿 → `Sell`(S) |
+| `compute_macd_bs(bars)` | DIF 上穿 DEA → `Buy`，下穿 → `Sell` |
+| `macd_cross_on_last(bars)` | 仅判断**最后一根**是否当日金叉/死叉 |
 | `filter_markers_by_dates(markers, dates)` | 按 chart 窗口日期过滤 |
 
-**编排约定**：`analyze_stock` 对**全量**拉取的日 K 调用 `compute_macd_bs`，再按下发的 `chart_klines` 日期过滤，避免窗口截断导致 EMA 失真。DTO 为 `models::BsMarker { date, kind }`，经 `AnalysisResult.bs_markers` 下发。
+**编排约定**：`analyze_stock` 对全量日 K 调用 `compute_macd_bs`，再按 chart 窗口过滤。
+
+---
+
+## 9. `bench` — Legacy vs Enhanced A/B
+
+零网络、fixtures 驱动；口径复用 `HitCounters` / `ACTIONABLE_LEAD`。
+
+| 符号 | 说明 |
+|------|------|
+| `load_builtin_panel()` | 加载 `algo/bench/fixtures/*.json`（10×~160 日 K，含 2 主题 ETF） |
+| `walk_forward_hits` / `panel_diagnose_compare` / `panel_screen_compare` | 诊股命中与选股 TopK |
+| `alpha_factor_ics` | 因子 vs 次日收益 Spearman IC |
+| `run_compare` / `CompareReport` / `assert_enhanced_better_with_panel` | 报告与门禁（全 panel≥Legacy；核心 8 序列≥黄金底线） |
+| 黄金底线 | actionable≥56.4 / all_day≥55.7 / TopK hit≥57.8 或 avg_ret≥0.00167 |
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml algo::
+cargo test --manifest-path src-tauri/Cargo.toml algo_ab_accuracy -- --nocapture
+```
+
+门禁通过 = 冻结 fixtures 下 Enhanced 整体优于 Legacy；不构成实盘保证。
 
 ---
 

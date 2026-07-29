@@ -5,7 +5,7 @@ use crate::market;
 use crate::models::{
     DailyBar, ScreenFilters, ScreenHit, ScreenProgressEvent, ScreenResult, ScreenUniverse, Stock,
 };
-use crate::strategy::{self, StrategyCompose, StrategySourceConfig};
+use crate::strategy::{self, StrategyCompose};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -59,58 +59,9 @@ fn default_concurrency() -> usize {
     4
 }
 
-/// 选股默认组合：技术面三源（快、可回测）
+/// 选股默认组合：技术面四源（与诊股 default_compose / bench Enhanced 对齐）
 pub fn default_screen_compose() -> StrategyCompose {
-    StrategyCompose {
-        lookback_days: 50,
-        sources: vec![
-            StrategySourceConfig {
-                id: "factor".into(),
-                enabled: true,
-                weight: 40.0,
-            },
-            StrategySourceConfig {
-                id: "momentum".into(),
-                enabled: true,
-                weight: 30.0,
-            },
-            StrategySourceConfig {
-                id: "mean_reversion".into(),
-                enabled: false,
-                weight: 15.0,
-            },
-            StrategySourceConfig {
-                id: "volume".into(),
-                enabled: true,
-                weight: 20.0,
-            },
-            StrategySourceConfig {
-                id: "message".into(),
-                enabled: false,
-                weight: 20.0,
-            },
-            StrategySourceConfig {
-                id: "news".into(),
-                enabled: false,
-                weight: 10.0,
-            },
-            StrategySourceConfig {
-                id: "policy".into(),
-                enabled: false,
-                weight: 10.0,
-            },
-            StrategySourceConfig {
-                id: "us_market".into(),
-                enabled: false,
-                weight: 10.0,
-            },
-            StrategySourceConfig {
-                id: "capital_flow".into(),
-                enabled: false,
-                weight: 15.0,
-            },
-        ],
-    }
+    strategy::default_compose()
 }
 
 /// 批量选股用：关闭 live-only 与慢速源（消息/资金流需归档）
@@ -129,7 +80,7 @@ pub fn compose_for_screen(compose: &StrategyCompose) -> StrategyCompose {
             && s.weight > 0.0
             && matches!(
                 s.id.as_str(),
-                "factor" | "momentum" | "mean_reversion" | "volume"
+                "factor" | "momentum" | "mean_reversion" | "volume" | "pattern" | "structure"
             )
     });
     if !any_tech {
@@ -179,9 +130,11 @@ pub async fn run_smart_screen(
 
     let failed_size = hits.iter().filter(|h| h.error.is_some()).count();
     let mut scored: Vec<ScreenHit> = hits.into_iter().filter(|h| h.error.is_none()).collect();
+    apply_cross_section_rank(&mut scored);
     scored.sort_by(|a, b| {
-        b.up_probability
-            .partial_cmp(&a.up_probability)
+        let ra = a.rank_score.unwrap_or(f64::NEG_INFINITY);
+        let rb = b.rank_score.unwrap_or(f64::NEG_INFINITY);
+        rb.partial_cmp(&ra)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| {
                 b.confidence
@@ -346,10 +299,66 @@ fn hard_filter(stocks: &[Stock], filters: &ScreenFilters) -> Vec<Stock> {
                     }
                 }
             }
+            if filters.exclude_near_limit_up {
+                if let Some(c) = s.change_pct {
+                    let limit = near_limit_up_threshold(&s.code);
+                    if c >= limit {
+                        return false;
+                    }
+                }
+            }
             true
         })
         .cloned()
         .collect()
+}
+
+fn near_limit_up_threshold(code: &str) -> f64 {
+    let c = code.trim();
+    if c.starts_with("300") || c.starts_with("301") || c.starts_with("688") {
+        19.5
+    } else {
+        9.5
+    }
+}
+
+/// AlphaSift 风格截面：`rank_score = 0.5*z(up) + 0.3*z(factor) + 0.2*z(alpha)`
+pub fn apply_cross_section_rank(hits: &mut [ScreenHit]) {
+    if hits.is_empty() {
+        return;
+    }
+    if hits.len() == 1 {
+        hits[0].rank_score = Some(0.0);
+        return;
+    }
+    let ups: Vec<f64> = hits.iter().map(|h| h.up_probability).collect();
+    let facs: Vec<f64> = hits.iter().map(|h| h.factor_score).collect();
+    let alphas: Vec<f64> = hits.iter().map(|h| h.alpha_score).collect();
+    let z_up = zscores(&ups);
+    let z_fac = zscores(&facs);
+    let z_alpha = zscores(&alphas);
+    for (i, h) in hits.iter_mut().enumerate() {
+        let rs = 0.45 * z_up[i] + 0.25 * z_fac[i] + 0.30 * z_alpha[i];
+        h.rank_score = Some((rs * 1000.0).round() / 1000.0);
+    }
+}
+
+fn zscores(xs: &[f64]) -> Vec<f64> {
+    let n = xs.len() as f64;
+    if n < 2.0 {
+        return vec![0.0; xs.len()];
+    }
+    let mean = xs.iter().sum::<f64>() / n;
+    let var = xs.iter().map(|x| {
+        let d = x - mean;
+        d * d
+    }).sum::<f64>()
+        / n;
+    let std = var.sqrt();
+    if std < 1e-12 {
+        return vec![0.0; xs.len()];
+    }
+    xs.iter().map(|x| (x - mean) / std).collect()
 }
 
 fn is_main_board(code: &str) -> bool {
@@ -409,6 +418,8 @@ async fn batch_score(
                             confidence: 0.0,
                             direction: "flat".into(),
                             factor_score: 0.0,
+                            alpha_score: 0.0,
+                            rank_score: None,
                             hints: vec![],
                             error: Some("并发许可失败".into()),
                         })
@@ -472,6 +483,8 @@ async fn score_one(
                         confidence: 0.0,
                         direction: "flat".into(),
                         factor_score: 0.0,
+                        alpha_score: 0.0,
+                        rank_score: None,
                         hints: vec![],
                         error: Some(format!("K线不足（{}根）", bars.len())),
                     };
@@ -485,6 +498,9 @@ async fn score_one(
                 let snap = factor_model::compute_styled_for_horizon(&bars, style, horizon);
                 let factor_score = snap.as_ref().map(|s| s.score).unwrap_or(0.0);
                 let hints = snap.map(|s| s.hints).unwrap_or_default();
+                let alpha_score = crate::algo::alpha::compute(&bars)
+                    .map(|a| a.to_score())
+                    .unwrap_or(0.0);
                 return ScreenHit {
                     stock: stock.clone(),
                     up_probability: round1(ensemble.up_probability),
@@ -492,6 +508,8 @@ async fn score_one(
                     confidence: round1(ensemble.confidence),
                     direction: ensemble.predicted,
                     factor_score: round2(factor_score),
+                    alpha_score: round2(alpha_score),
+                    rank_score: None,
                     hints,
                     error: None,
                 };
@@ -511,6 +529,8 @@ async fn score_one(
         confidence: 0.0,
         direction: "flat".into(),
         factor_score: 0.0,
+        alpha_score: 0.0,
+        rank_score: None,
         hints: vec![],
         error: last_err,
     }

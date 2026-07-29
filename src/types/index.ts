@@ -193,6 +193,8 @@ export interface ScreenFilters {
   min_change_pct?: number | null;
   max_change_pct?: number | null;
   main_board_only: boolean;
+  /** 排除接近涨停 */
+  exclude_near_limit_up?: boolean;
 }
 
 export interface ScreenRequest {
@@ -213,6 +215,10 @@ export interface ScreenHit {
   confidence: number;
   direction: string;
   factor_score: number;
+  /** Alpha158 综合分（截面用） */
+  alpha_score?: number;
+  /** 截面标准化排序分 */
+  rank_score?: number;
   hints: string[];
   error?: string;
 }

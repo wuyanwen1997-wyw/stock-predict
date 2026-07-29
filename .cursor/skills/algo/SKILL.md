@@ -25,7 +25,7 @@ description: >-
 
 | 放这里 | 别放这里 |
 |--------|----------|
-| `factor` / `tech` / `fuse` / `sentiment` / `capital` 评分 / `backtest` 口径 | `ashare` HTTP、`capital_flow` fetch、`strategy` catalog、live 新闻 HTTP |
+| `factor` / `tech` / `fuse` / `sentiment` / `capital` 评分 / `backtest` 口径 / `alpha` / `bench` | `ashare` HTTP、`capital_flow` fetch、`strategy` catalog、live 新闻 HTTP |
 | 词表与打分权重 JSON | React / Zustand |
 
 ## 改代码清单

@@ -23,14 +23,13 @@ MAIN = (
 CONTENT = """package com.stockpredict.app
 
 import android.os.Bundle
-import androidx.activity.enableEdgeToEdge
 import app.tauri.backgroundservice.HeadlessBridge
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     // 插件默认 loadLibrary("app_core")；本应用 cdylib 为 stock_predict_lib
+    // 必须在任何 HeadlessBridge.ensureLoaded 之前设置
     HeadlessBridge.nativeLibName = "stock_predict_lib"
-    enableEdgeToEdge()
     super.onCreate(savedInstanceState)
   }
 }

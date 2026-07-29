@@ -23,13 +23,15 @@
 | 子模块 | 输入 → 输出 |
 |--------|-------------|
 | `stats` | K 线 → 波动率 |
-| `factor` | K 线 → 技术多因子快照/得分 |
-| `tech` | K 线 → 动量 / 均值回归 / 量价 / 多因子信号贡献 |
+| `alpha` | K 线 → Alpha158 精选因子向量 / 综合分 |
+| `factor` | K 线 → 技术多因子快照/得分（`ScoreMode::Legacy` / `Enhanced`） |
+| `tech` | K 线 → 动量 / 均值回归 / 量价 / 形态信号贡献 |
 | `fuse` | 多源 `(weight, SignalContribution)` → 融合概率 + 宽基/多日门控 |
 | `sentiment` | 标的画像 + 标题 → 情绪分（含词表/宽基权重 JSON） |
 | `capital` | `CapitalFlowArchive` + 日期 → 资金流方向强度 |
 | `backtest` | 预测 vs 实际 → `HitCounters` / 出手线 / 命中率口径 |
-| `bs_markers` | K 线 → MACD 金叉/死叉 B/S（主图叠加，不进融合）；设计见 [K线买卖点设计说明](../K线买卖点设计说明.md) |
+| `bs_markers` | K 线 → MACD 金叉/死叉 B/S（主图叠加；`macd_cross_on_last` 供 pattern） |
+| `bench` | fixtures 上 Legacy vs Enhanced A/B 回测与门禁 |
 
 ## 兼容门面（旧路径仍可用）
 

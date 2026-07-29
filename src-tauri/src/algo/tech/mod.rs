@@ -1,8 +1,25 @@
 //! 技术面单源信号：bars → 得分/结论（再经 fuse 成概率）。
 
+mod structure;
+
+use crate::algo::bs_markers::{self, macd_cross_on_last};
 use crate::algo::factor::{self, FactorStyle};
 use crate::algo::fuse::{contrib, neutral};
-use crate::models::{DailyBar, SignalContribution, Stock};
+use crate::models::{BsMarkerKind, DailyBar, SignalContribution, Stock};
+
+pub use structure::eval_structure;
+
+/// 选股 / 诊股默认 / bench Enhanced 对齐的技术源：`(id, enabled, weight)`
+pub fn default_tech_source_specs() -> &'static [(&'static str, bool, f64)] {
+    &[
+        ("factor", true, 33.0),
+        ("momentum", true, 22.0),
+        ("mean_reversion", false, 15.0),
+        ("volume", true, 12.0),
+        ("pattern", true, 12.0),
+        ("structure", true, 12.0),
+    ]
+}
 
 pub fn eval_factor(stock: &Stock, bars: &[DailyBar], horizon_days: u32) -> SignalContribution {
     let style = factor::style_for_stock(stock);
@@ -162,4 +179,140 @@ pub fn eval_volume(stock: &Stock, bars: &[DailyBar], horizon_days: u32) -> Signa
         note,
         "ok",
     )
+}
+
+/// Sequoia 风格形态：MA 金叉/死叉、MACD 交叉、放量突破近高/低。
+pub fn eval_pattern(bars: &[DailyBar], horizon_days: u32) -> SignalContribution {
+    if bars.len() < 25 {
+        return neutral("pattern", "技术形态", "K线不足");
+    }
+    let n = bars.len();
+    let mut score: f64 = 0.0;
+    let mut notes = Vec::new();
+
+    // MA5 / MA20 金叉死叉（末两日）
+    let ma5_now = sma_at(bars, 5, n - 1);
+    let ma20_now = sma_at(bars, 20, n - 1);
+    let ma5_prev = sma_at(bars, 5, n - 2);
+    let ma20_prev = sma_at(bars, 20, n - 2);
+    if let (Some(a0), Some(b0), Some(a1), Some(b1)) = (ma5_prev, ma20_prev, ma5_now, ma20_now) {
+        if a0 <= b0 && a1 > b1 {
+            score += 1.0;
+            notes.push("MA5上穿MA20".into());
+        } else if a0 >= b0 && a1 < b1 {
+            score -= 1.0;
+            notes.push("MA5下穿MA20".into());
+        } else if a1 > b1 {
+            score += 0.25;
+        } else if a1 < b1 {
+            score -= 0.25;
+        }
+    }
+
+    // MACD 当日交叉（与 bs_markers 同一定义）
+    match macd_cross_on_last(bars) {
+        Some(BsMarkerKind::Buy) => {
+            score += 1.1;
+            notes.push("MACD金叉".into());
+        }
+        Some(BsMarkerKind::Sell) => {
+            score -= 1.1;
+            notes.push("MACD死叉".into());
+        }
+        None => {
+            let _ = bs_markers::MIN_BARS;
+        }
+    }
+
+    // 放量突破近 20 日高/低
+    if n >= 21 {
+        let today = &bars[n - 1];
+        let window = &bars[n - 21..n - 1];
+        let hh = window.iter().map(|b| b.high).fold(f64::NEG_INFINITY, f64::max);
+        let ll = window.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
+        let avg_vol: f64 = window.iter().map(|b| b.volume).sum::<f64>() / 20.0;
+        let vr = if avg_vol > 0.0 {
+            today.volume / avg_vol
+        } else {
+            1.0
+        };
+        if vr > 1.5 && today.close > hh && hh.is_finite() {
+            score += 0.9;
+            notes.push(format!("放量突破20日高 · 量比{:.1}", vr));
+        } else if vr > 1.5 && today.close < ll && ll.is_finite() {
+            score -= 0.9;
+            notes.push(format!("放量跌破20日低 · 量比{:.1}", vr));
+        }
+    }
+
+    if horizon_days > 1 {
+        score *= 0.85;
+    }
+
+    if notes.is_empty() {
+        notes.push("形态中性".into());
+    }
+    contrib(
+        "pattern",
+        "技术形态",
+        "技术面",
+        score.clamp(-2.5, 2.5),
+        notes.join(" · "),
+        "ok",
+    )
+}
+
+fn sma_at(bars: &[DailyBar], period: usize, end_inclusive: usize) -> Option<f64> {
+    if end_inclusive + 1 < period || end_inclusive >= bars.len() {
+        return None;
+    }
+    let start = end_inclusive + 1 - period;
+    let sum: f64 = bars[start..=end_inclusive].iter().map(|b| b.close).sum();
+    Some(sum / period as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::DailyBar;
+
+    fn bar(close: f64, vol: f64) -> DailyBar {
+        DailyBar {
+            date: "2024-01-01".into(),
+            open: close,
+            high: close * 1.01,
+            low: close * 0.99,
+            close,
+            volume: vol,
+            change_pct: None,
+        }
+    }
+
+    #[test]
+    fn pattern_detects_ma_golden_cross() {
+        // 长跌后急涨，制造 MA5 上穿 MA20
+        let mut closes = Vec::new();
+        for i in 0..25 {
+            closes.push(120.0 - i as f64 * 1.5);
+        }
+        for i in 0..10 {
+            closes.push(82.5 + i as f64 * 3.0);
+        }
+        let bars: Vec<_> = closes
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let mut b = bar(c, 1_000_000.0);
+                b.date = format!("2024-01-{:02}", (i % 28) + 1);
+                b
+            })
+            .collect();
+        let c = eval_pattern(&bars, 1);
+        assert_eq!(c.status, "ok");
+        assert!(
+            c.note.contains("MA5") || c.up_probability != 50.0,
+            "note={}",
+            c.note
+        );
+    }
 }

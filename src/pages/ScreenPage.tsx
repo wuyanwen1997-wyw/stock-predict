@@ -116,6 +116,16 @@ export function ScreenPage() {
             />
             仅主板
           </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={screenFilters.exclude_near_limit_up !== false}
+              disabled={screening}
+              onChange={(e) => setScreenFilters({ exclude_near_limit_up: e.target.checked })}
+              className="rounded border-white/20"
+            />
+            排除近涨停
+          </label>
           <label className="flex flex-col gap-1 text-xs text-slate-400">
             最低价
             <input
@@ -377,6 +387,11 @@ export function ScreenPage() {
                           </span>
                           <span>置信 {hit.confidence.toFixed(1)}</span>
                           <span>因子 {hit.factor_score.toFixed(2)}</span>
+                          {hit.rank_score != null && (
+                            <span className="text-amber-200/90">
+                              截面 {hit.rank_score.toFixed(2)}
+                            </span>
+                          )}
                         </div>
                         {hit.hints.length > 0 && (
                           <p className="mt-1 line-clamp-1 text-[10px] text-slate-500">

@@ -1,6 +1,6 @@
 //! K 线主图买卖点：标准 MACD(12,26,9) 金叉/死叉（无 IO）。
 //!
-//! 与融合预测 / 回测方向无关，仅供图表叠加。
+//! 图示叠加与 `algo::tech::eval_pattern` 共用交叉检测，避免两套定义。
 
 use crate::models::{BsMarker, BsMarkerKind, DailyBar};
 
@@ -41,6 +41,7 @@ pub fn compute_macd_bs(bars: &[DailyBar]) -> Vec<BsMarker> {
         let prev = pd - pdea;
         let curr = d - de;
         // 上穿：金叉买；下穿：死叉卖。贴零不重复触发。
+        // 仅在「当日发生交叉」时记录；last_macd_cross 取末条。
         let kind = if prev <= 0.0 && curr > 0.0 {
             Some(BsMarkerKind::Buy)
         } else if prev >= 0.0 && curr < 0.0 {
@@ -56,6 +57,38 @@ pub fn compute_macd_bs(bars: &[DailyBar]) -> Vec<BsMarker> {
         }
     }
     out
+}
+
+/// 判断 **最后一根** K 是否刚好发生金叉/死叉（供 pattern 信号使用）。
+pub fn macd_cross_on_last(bars: &[DailyBar]) -> Option<BsMarkerKind> {
+    if bars.len() < MIN_BARS {
+        return None;
+    }
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    let ema_fast = ema_sma_seed(&closes, MACD_FAST);
+    let ema_slow = ema_sma_seed(&closes, MACD_SLOW);
+    let mut dif = vec![f64::NAN; closes.len()];
+    for i in 0..closes.len() {
+        if ema_fast[i].is_finite() && ema_slow[i].is_finite() {
+            dif[i] = ema_fast[i] - ema_slow[i];
+        }
+    }
+    let dea = ema_of_series_sma_seed(&dif, MACD_SIGNAL);
+    let i = bars.len() - 1;
+    let (pd, pdea) = (dif[i - 1], dea[i - 1]);
+    let (d, de) = (dif[i], dea[i]);
+    if !(pd.is_finite() && pdea.is_finite() && d.is_finite() && de.is_finite()) {
+        return None;
+    }
+    let prev = pd - pdea;
+    let curr = d - de;
+    if prev <= 0.0 && curr > 0.0 {
+        Some(BsMarkerKind::Buy)
+    } else if prev >= 0.0 && curr < 0.0 {
+        Some(BsMarkerKind::Sell)
+    } else {
+        None
+    }
 }
 
 /// 按 `dates` 集合过滤标记（用于 chart 窗口切片）。

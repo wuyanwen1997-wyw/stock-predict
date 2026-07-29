@@ -1,0 +1,14 @@
+{
+  "files": [
+    "s01_trend_up.json",
+    "s02_trend_down.json",
+    "s03_choppy.json",
+    "s04_fade.json",
+    "s05_trend_up2.json",
+    "s06_choppy2.json",
+    "s07_trend_down2.json",
+    "s08_fade2.json",
+    "s09_theme_chip.json",
+    "s10_theme_newenergy.json"
+  ]
+}

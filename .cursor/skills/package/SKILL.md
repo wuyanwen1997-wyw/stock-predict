@@ -26,7 +26,7 @@ description: >-
 | 只 bump+tag、不推远程 | `npm run package:android`（或 `--no-push`） |
 | 预览下一版、不改仓库 | `npm run package:android -- --dry-run` |
 | 仅重跑打包、不改版本 | Actions 手动 Run `Android APK`；慎用删改 tag |
-| 本机调试安装包 | **本地构建**（下方） |
+| 本机调试安装包 / 不走 CI | **[package-android-local](../package-android-local/SKILL.md)** → `npm run android:build:local` |
 
 ## Agent：直接调脚本
 
@@ -65,18 +65,11 @@ npm run package:android -- 1.0.2 --push
 - 文件名：`stock-predict-<version>-arm64.apk`
 - tag 推送时额外挂到 GitHub Release `vX.Y.Z`
 
-## 本地构建（可选）
+## 本地构建
 
-```powershell
-npm run android:setup          # 查环境
-npm run android:init           # 首次；gen/android 在 gitignore
-npm run android:icons
-npm run android:signing        # 需要签名时
-npx tauri android build --apk --target aarch64
-```
+本机打 APK **不要**在本 skill 里手搓步骤，改走：
 
-输出在 `src-tauri/gen/android/app/build/outputs/apk/`。  
-`npm run android:build` 默认可能打 universal；**真机包与 CI 一致时加 `--target aarch64`**。
+→ **[package-android-local](../package-android-local/SKILL.md)** / `npm run android:build:local`
 
 ## 禁止
 

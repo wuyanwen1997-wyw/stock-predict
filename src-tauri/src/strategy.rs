@@ -2,7 +2,10 @@ use crate::algo::fuse::{
     contrib, contrib_soft, fuse, neutral, reconcile_index_factor_capital,
     reconcile_index_factor_message, reconcile_index_momentum, reconcile_multiday_noise,
 };
-use crate::algo::tech::{eval_factor, eval_mean_reversion, eval_momentum, eval_volume};
+use crate::algo::tech::{
+    default_tech_source_specs, eval_factor, eval_mean_reversion, eval_momentum, eval_pattern,
+    eval_structure, eval_volume,
+};
 use crate::capital_flow::CapitalFlowArchive;
 use crate::cninfo::MessageArchive;
 use crate::factor_model;
@@ -80,6 +83,24 @@ pub fn catalog() -> Vec<StrategySourceInfo> {
             available: true,
         },
         StrategySourceInfo {
+            id: "pattern".into(),
+            name: "技术形态".into(),
+            category: "技术面".into(),
+            description: "Sequoia 风格：MA金叉/死叉、MACD交叉、放量突破近高/低（与主图B/S同MACD定义）。"
+                .into(),
+            backtestable: true,
+            available: true,
+        },
+        StrategySourceInfo {
+            id: "structure".into(),
+            name: "结构区位".into(),
+            category: "技术面".into(),
+            description: "股是股非灵感（OHLCV近似）：三度厚度/力度/速度、A/B/C区、左侧量能释放、好位置与量价二次确认。"
+                .into(),
+            backtestable: true,
+            available: true,
+        },
+        StrategySourceInfo {
             id: "message".into(),
             name: "消息面".into(),
             category: "舆情".into(),
@@ -125,55 +146,44 @@ pub fn catalog() -> Vec<StrategySourceInfo> {
 }
 
 pub fn default_compose() -> StrategyCompose {
+    let mut sources: Vec<StrategySourceConfig> = default_tech_source_specs()
+        .iter()
+        .map(|(id, enabled, weight)| StrategySourceConfig {
+            id: (*id).into(),
+            enabled: *enabled,
+            weight: *weight,
+        })
+        .collect();
+    sources.extend([
+        StrategySourceConfig {
+            id: "message".into(),
+            enabled: false,
+            weight: 15.0,
+        },
+        StrategySourceConfig {
+            id: "news".into(),
+            enabled: false,
+            weight: 15.0,
+        },
+        StrategySourceConfig {
+            id: "policy".into(),
+            enabled: false,
+            weight: 10.0,
+        },
+        StrategySourceConfig {
+            id: "us_market".into(),
+            enabled: false,
+            weight: 10.0,
+        },
+        StrategySourceConfig {
+            id: "capital_flow".into(),
+            enabled: false,
+            weight: 15.0,
+        },
+    ]);
     StrategyCompose {
         lookback_days: 50,
-        sources: vec![
-            StrategySourceConfig {
-                id: "factor".into(),
-                enabled: true,
-                weight: 35.0,
-            },
-            StrategySourceConfig {
-                id: "momentum".into(),
-                enabled: true,
-                weight: 20.0,
-            },
-            StrategySourceConfig {
-                id: "mean_reversion".into(),
-                enabled: false,
-                weight: 15.0,
-            },
-            StrategySourceConfig {
-                id: "volume".into(),
-                enabled: true,
-                weight: 15.0,
-            },
-            StrategySourceConfig {
-                id: "message".into(),
-                enabled: false,
-                weight: 15.0,
-            },
-            StrategySourceConfig {
-                id: "news".into(),
-                enabled: false,
-                weight: 15.0,
-            },
-            StrategySourceConfig {
-                id: "policy".into(),
-                enabled: false,
-                weight: 10.0,
-            },
-            StrategySourceConfig {
-                id: "us_market".into(),
-                enabled: false,
-                weight: 10.0,
-            },
-            StrategySourceConfig {
-                id: "capital_flow".into(),
-                enabled: false,
-                weight: 15.0,
-            },
-        ],
+        sources,
     }
 }
 
@@ -205,6 +215,16 @@ pub fn default_compose_for_stock(stock: &Stock) -> StrategyCompose {
                 id: "volume".into(),
                 enabled: false,
                 weight: 10.0,
+            },
+            StrategySourceConfig {
+                id: "pattern".into(),
+                enabled: false,
+                weight: 10.0,
+            },
+            StrategySourceConfig {
+                id: "structure".into(),
+                enabled: false,
+                weight: 12.0,
             },
             StrategySourceConfig {
                 id: "message".into(),
@@ -297,6 +317,8 @@ pub async fn evaluate_live(
             "momentum" => (cfg.weight, eval_momentum(stock, window, horizon)),
             "mean_reversion" => (cfg.weight, eval_mean_reversion(window, horizon)),
             "volume" => (cfg.weight, eval_volume(stock, window, horizon)),
+            "pattern" => (cfg.weight, eval_pattern(window, horizon)),
+            "structure" => (cfg.weight, eval_structure(window, horizon)),
             "message" => (cfg.weight, eval_message(stock).await),
             "news" => (cfg.weight, eval_news().await),
             "policy" => (cfg.weight, eval_policy().await),
@@ -371,6 +393,8 @@ pub fn evaluate_historical(
             "momentum" => (cfg.weight, eval_momentum(stock, window, horizon)),
             "mean_reversion" => (cfg.weight, eval_mean_reversion(window, horizon)),
             "volume" => (cfg.weight, eval_volume(stock, window, horizon)),
+            "pattern" => (cfg.weight, eval_pattern(window, horizon)),
+            "structure" => (cfg.weight, eval_structure(window, horizon)),
             "message" => {
                 let Some(day) = as_of_date else {
                     continue;
