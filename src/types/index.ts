@@ -8,6 +8,19 @@ export interface Stock {
   is_hot?: boolean;
 }
 
+/** 批量报价（与 Rust StockQuote 对齐） */
+export interface StockQuote {
+  price?: number;
+  change_pct?: number;
+  change_amt?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  prev_close?: number;
+  volume?: number;
+  turnover?: number;
+}
+
 export interface StocksPayload {
   stocks: Stock[];
   hot_stocks: Stock[];

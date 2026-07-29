@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { listen } from "@tauri-apps/api/event";
 import { cn, formatPct, formatPrice, marketLabel } from "@/lib/utils";
 import {
   GROUP_BUY,
@@ -8,10 +9,42 @@ import {
   newGroupId,
   stockFromPoolItem,
 } from "@/lib/pool";
+import { getStockKlines, getStockQuotes } from "@/services/api";
 import { useStockStore } from "@/stores/stockStore";
 import { conditionSummary, useMonitorStore } from "@/stores/monitorStore";
 import { AddToPoolModal } from "@/components/AddToPoolModal";
-import type { AlertCondition, MonitorRule, Stock } from "@/types";
+import { HoldingFormModal } from "@/components/HoldingFormModal";
+import { PriceSparkline } from "@/components/PriceSparkline";
+import type {
+  AlertCondition,
+  MonitorQuoteEvent,
+  MonitorRule,
+  PoolItem,
+  Stock,
+  StockQuote,
+} from "@/types";
+
+const QUOTE_POLL_MS = 60_000;
+const MIN5_LIMIT = 48;
+const KLINE_CONCURRENCY = 4;
+
+async function mapPool<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]!);
+    }
+  }
+  const n = Math.min(concurrency, Math.max(items.length, 1));
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  return results;
+}
 
 export function PoolPage() {
   const navigate = useNavigate();
@@ -23,6 +56,8 @@ export function PoolPage() {
   const upsertPoolGroup = useStockStore((s) => s.upsertPoolGroup);
   const removePoolGroup = useStockStore((s) => s.removePoolGroup);
   const stocks = useStockStore((s) => s.stocks);
+  const holdings = useStockStore((s) => s.holdings);
+  const upsertHolding = useStockStore((s) => s.upsertHolding);
 
   const rules = useMonitorStore((s) => s.rules);
   const alerts = useMonitorStore((s) => s.alerts);
@@ -47,8 +82,13 @@ export function PoolPage() {
   const [buyFilter, setBuyFilter] = useState(false);
   const [editStock, setEditStock] = useState<Stock | null>(null);
   const [addStock, setAddStock] = useState<Stock | null>(null);
+  const [holdingItem, setHoldingItem] = useState<PoolItem | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
   const [showAlerts, setShowAlerts] = useState(false);
+
+  const [quoteByCode, setQuoteByCode] = useState<Record<string, StockQuote>>({});
+  const [sparkByCode, setSparkByCode] = useState<Record<string, number[]>>({});
+  const fetchGen = useRef(0);
 
   useEffect(() => {
     void ensureListeners();
@@ -78,19 +118,104 @@ export function PoolPage() {
     return list.sort((a, b) => a.sortOrder - b.sortOrder);
   }, [poolItems, activeGroup, buyFilter]);
 
-  const quoteMap = useMemo(() => {
+  const itemStocks = useMemo(
+    () => items.map((item) => stockFromPoolItem(item)),
+    [items],
+  );
+
+  const refreshRowQuotes = useCallback(async (list: Stock[]) => {
+    const gen = ++fetchGen.current;
+    if (list.length === 0) {
+      setQuoteByCode({});
+      setSparkByCode({});
+      return;
+    }
+
+    try {
+      const quotes = await getStockQuotes(list);
+      if (gen !== fetchGen.current) return;
+      setQuoteByCode((prev) => ({ ...prev, ...quotes }));
+    } catch {
+      /* 静默：保留旧报价 */
+    }
+
+    const closes = await mapPool(list, KLINE_CONCURRENCY, async (stock) => {
+      try {
+        const bars = await getStockKlines(stock, MIN5_LIMIT, "min5");
+        return { code: stock.code, prices: bars.map((b) => b.close) };
+      } catch {
+        return { code: stock.code, prices: [] as number[] };
+      }
+    });
+    if (gen !== fetchGen.current) return;
+    setSparkByCode((prev) => {
+      const next = { ...prev };
+      for (const row of closes) {
+        if (row.prices.length > 0) next[row.code] = row.prices;
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    void refreshRowQuotes(itemStocks);
+    const id = window.setInterval(() => {
+      void refreshRowQuotes(itemStocks);
+    }, QUOTE_POLL_MS);
+    return () => {
+      window.clearInterval(id);
+      fetchGen.current += 1;
+    };
+  }, [itemStocks, refreshRowQuotes]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<MonitorQuoteEvent[]>("monitor-quotes", (ev) => {
+      const events = ev.payload ?? [];
+      if (!events.length) return;
+      setQuoteByCode((prev) => {
+        const next = { ...prev };
+        for (const e of events) {
+          const cur = next[e.code] ?? {};
+          next[e.code] = {
+            ...cur,
+            price: e.price ?? cur.price,
+            change_pct: e.changePct ?? cur.change_pct,
+          };
+        }
+        return next;
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  const seedQuoteMap = useMemo(() => {
     const m = new Map(stocks.map((s) => [s.code, s]));
     return m;
   }, [stocks]);
 
   const goStock = (code: string) => {
     const item = poolItems.find((i) => i.code === code);
-    const q = quoteMap.get(code);
-    const stock = q ?? (item ? stockFromPoolItem(item) : null);
-    if (!stock) return;
-    selectStock(stock);
+    const seed = seedQuoteMap.get(code);
+    const q = quoteByCode[code];
+    const base = seed ?? (item ? stockFromPoolItem(item) : null);
+    if (!base) return;
+    selectStock({
+      ...base,
+      price: q?.price ?? base.price,
+      change_pct: q?.change_pct ?? base.change_pct,
+    });
     navigate(`/stock/${code}`);
   };
+
+  const holdingExisting = holdingItem
+    ? (holdings.find((h) => h.code === holdingItem.code) ?? null)
+    : null;
+  const holdingPrice = holdingItem ? quoteByCode[holdingItem.code]?.price : undefined;
 
   const poolStockCount = new Set(
     poolItems.filter((i) => i.groupId !== GROUP_HOLDINGS_MIRROR).map((i) => i.code),
@@ -239,9 +364,16 @@ export function PoolPage() {
         ) : (
           <ul className="divide-y divide-white/5">
             {items.map((item) => {
-              const q = quoteMap.get(item.code);
-              const changePct = q?.change_pct;
-              const stock = q ?? stockFromPoolItem(item);
+              const seed = seedQuoteMap.get(item.code);
+              const q = quoteByCode[item.code];
+              const price = q?.price ?? seed?.price;
+              const changePct = q?.change_pct ?? seed?.change_pct;
+              const spark = sparkByCode[item.code] ?? [];
+              const stock: Stock = {
+                ...(seed ?? stockFromPoolItem(item)),
+                price,
+                change_pct: changePct,
+              };
               return (
                 <li key={`${item.groupId}-${item.code}`} className="flex items-center gap-2 px-3 py-3">
                   <button
@@ -256,18 +388,29 @@ export function PoolPage() {
                       <span className="truncate text-sm text-slate-100">{item.name}</span>
                       <span className="font-mono text-[11px] text-slate-500">{item.code}</span>
                     </div>
-                    <div className="mt-0.5 flex gap-2 text-[11px] text-slate-500">
-                      {q?.price != null && <span>¥{formatPrice(q.price)}</span>}
-                      {changePct != null && (
-                        <span
-                          className={cn(
-                            changePct > 0 && "text-rose-400",
-                            changePct < 0 && "text-emerald-400",
-                          )}
-                        >
-                          {formatPct(changePct)}
-                        </span>
+                  </button>
+                  <PriceSparkline
+                    prices={spark}
+                    up={changePct != null ? changePct >= 0 : undefined}
+                  />
+                  <button
+                    type="button"
+                    className="w-[4.5rem] shrink-0 text-right"
+                    onClick={() => goStock(item.code)}
+                  >
+                    <div className="text-sm font-medium tabular-nums text-slate-100">
+                      {price != null ? formatPrice(price) : "--"}
+                    </div>
+                    <div
+                      className={cn(
+                        "text-[11px] tabular-nums",
+                        changePct == null && "text-slate-500",
+                        changePct != null && changePct > 0 && "text-rose-400",
+                        changePct != null && changePct < 0 && "text-emerald-400",
+                        changePct === 0 && "text-slate-400",
                       )}
+                    >
+                      {changePct != null ? formatPct(changePct) : "--"}
                     </div>
                   </button>
                   <button
@@ -276,6 +419,13 @@ export function PoolPage() {
                     onClick={() => goStock(item.code)}
                   >
                     诊
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-emerald-300"
+                    onClick={() => setHoldingItem(item)}
+                  >
+                    持
                   </button>
                   <button
                     type="button"
@@ -324,6 +474,30 @@ export function PoolPage() {
           stock={addStock}
           defaultGroupId={activeGroup === GROUP_HOLDINGS_MIRROR ? "g_watch" : activeGroup}
           onClose={() => setAddStock(null)}
+        />
+      )}
+      {holdingItem && (
+        <HoldingFormModal
+          initial={holdingExisting}
+          defaults={
+            holdingExisting
+              ? undefined
+              : {
+                  code: holdingItem.code,
+                  name: holdingItem.name,
+                  market: holdingItem.market,
+                  sector: holdingItem.sector,
+                  ...(holdingPrice != null && Number.isFinite(holdingPrice)
+                    ? { cost: holdingPrice }
+                    : {}),
+                }
+          }
+          lockCode={!holdingExisting}
+          onClose={() => setHoldingItem(null)}
+          onSave={(h) => {
+            upsertHolding(h);
+            setHoldingItem(null);
+          }}
         />
       )}
     </div>

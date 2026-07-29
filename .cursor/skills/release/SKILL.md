@@ -9,6 +9,8 @@ description: >-
 
 # Release / 版本发布
 
+打真机 APK / 触发 CI 打包：优先按 [package](../package/SKILL.md)（含远端 tag 对齐、arm64 产物）。本 skill 管版本源与 bump 命令。
+
 ## 必读
 
 - 版本脚本：`scripts/bump-version.py`
