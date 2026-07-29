@@ -1,18 +1,16 @@
 {
-  "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "以太测",
-        "width": 390,
-        "height": 844,
-        "resizable": true,
-        "fullscreen": false,
-        "useHttpsScheme": true
-      }
-    ],
-    "security": {
-      "csp": null
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    },
+    "resources": {
+      "resources/stocks.json": "resources/stocks.json",
+      "resources/message_weights_broad_etf.json": "resources/message_weights_broad_etf.json"
     }
   }
 }
