@@ -9,7 +9,7 @@ description: >-
 
 # Release / 版本发布
 
-打真机 APK / 触发 CI 打包：优先按 [package](../package/SKILL.md)（含远端 tag 对齐、arm64 产物）。本 skill 管版本源与 bump 命令。
+打真机 APK / 触发 CI 打包：优先按 [package](../package/SKILL.md)，直接跑 `npm run package:android -- --push`（脚本内对齐远端 tag）。本 skill 管版本源与底层 `bump-version.py`。
 
 ## 必读
 
@@ -72,10 +72,17 @@ npm run version:bump -- --auto --commit --push
 ## 发版流程（推荐一条龙）
 
 ```bash
-npm run version:bump -- --auto --tag --push
+npm run package:android -- --push
+# 等价底层：对齐远端 tag 后 bump-version.py <ver> --tag --push
 ```
 
 推送 `v*` tag → **Android APK** workflow → Artifacts + GitHub Release。
+
+仅改版本文件、不走打包脚本时仍可用：
+
+```bash
+npm run version:bump -- --auto --tag --push
+```
 
 CI 在 `android init` 后会跑 `sync-android-icons.py`，把 `src-tauri/icons/android/` 拷进 `gen/.../res/`；否则 APK 是默认占位图标。本地同样：`npm run android:init && npm run android:icons`。
 
@@ -88,7 +95,8 @@ CI 在 `android init` 后会跑 `sync-android-icons.py`，把 `src-tauri/icons/a
 
 ## Agent 清单
 
-- [ ] 用 `bump-version.py`，不手工散改
-- [ ] 默认发版用 `--tag --push`；用户未要求 push 时不要加 `--push`
+- [ ] 打真机包走 `npm run package:android -- --push`，不要手搓 tag 对齐
+- [ ] 仅 bump 版本时用 `bump-version.py`，不手工散改
+- [ ] 默认发版用 `--tag --push` / `package:android -- --push`；用户未要求 push 时不要加 `--push`
 - [ ] 不提交 `signing/`
 - [ ] CI 失败：Gradle 缓存在 `android init` **之后**；Node 24+

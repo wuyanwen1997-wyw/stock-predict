@@ -19,6 +19,7 @@
     "android:icons": "python scripts/sync-android-icons.py",
     "version:get": "python scripts/bump-version.py --get",
     "version:bump": "python scripts/bump-version.py",
+    "package:android": "python scripts/package-android.py",
     "android:watch-build": "powershell -ExecutionPolicy Bypass -File scripts/watch-and-build-android.ps1"
   },
   "dependencies": {
