@@ -1,13 +1,13 @@
 use crate::models::{
     AlgorithmInfo, AnalysisResult, BacktestResult, DailyBar, KlinePeriod, PricePoint,
-    PredictionResult, ScreenResult, Stock, StocksPayload,
+    PredictionResult, ScreenResult, Stock, StockQuote, StocksPayload,
 };
 use crate::monitor::{MonitorSnapshot, SharedMonitor};
 use crate::screener::{self, ScreenRequest};
 use crate::strategy::{self, StrategyCompose, StrategySourceInfo};
 use crate::{backtest, market, predictor};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use tauri::AppHandle;
 use tauri::Manager;
@@ -196,6 +196,15 @@ pub async fn get_stock_klines(
     };
     let limit = limit.unwrap_or_else(|| period.default_limit());
     market::fetch_klines(&stock, period, limit).await
+}
+
+/// 批量拉取现价 / 涨跌幅等报价。
+#[tauri::command]
+pub async fn get_stock_quotes(stocks: Vec<Stock>) -> Result<HashMap<String, StockQuote>, String> {
+    if stocks.is_empty() {
+        return Ok(HashMap::new());
+    }
+    market::fetch_stock_quotes(&stocks).await
 }
 
 /// 当日分时走势点。

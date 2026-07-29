@@ -44,6 +44,7 @@ pub fn run() {
             commands::analyze_stock,
             commands::predict_stock,
             commands::get_stock_klines,
+            commands::get_stock_quotes,
             commands::get_stock_intraday,
             commands::backtest_stock,
             commands::list_algorithms,

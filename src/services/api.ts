@@ -11,6 +11,7 @@ import type {
   ScreenRequest,
   ScreenResult,
   Stock,
+  StockQuote,
   StocksPayload,
   StrategyCompose,
   StrategySourceInfo,
@@ -62,6 +63,11 @@ export async function getStockKlines(
   period: KlinePeriod = "day",
 ) {
   return invoke<DailyBar[]>("get_stock_klines", { stock, limit, period });
+}
+
+/** 批量现价 / 涨跌幅 */
+export async function getStockQuotes(stocks: Stock[]) {
+  return invoke<Record<string, StockQuote>>("get_stock_quotes", { stocks });
 }
 
 /** 当日分时走势 */
